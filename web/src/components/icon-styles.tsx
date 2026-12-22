@@ -60,6 +60,19 @@ export function IconSheet({ card, settings, onDone }: { card: CardSlot; settings
     }
   }
 
+  const setMode = async (mode: "dynamic" | "static") => {
+    if (mode === card.icon_mode) return
+    setBusy(true)
+    try {
+      const r = await api<{ playing?: boolean }>(`/api/cards/${card.slot}/icon-mode`, { method: "PUT", body: { mode } })
+      onDone((mode === "static" ? "Icons: uploaded static icons." : "Icons: dynamic icon URLs.") + playing(r))
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const upload = async (f: File | undefined) => {
     if (!f) return
     setBusy(true)
@@ -90,6 +103,21 @@ export function IconSheet({ card, settings, onDone }: { card: CardSlot; settings
         ))}
       </div>
       <input ref={file} type="file" accept="image/*" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
+      <div className="flex flex-col gap-1.5 border-t pt-3">
+        <span className="text-xs text-muted-foreground">Icon delivery</span>
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant={card.icon_mode === "dynamic" ? "default" : "outline"} size="sm" disabled={busy} onClick={() => setMode("dynamic")}>
+            Dynamic
+          </Button>
+          <Button variant={card.icon_mode === "static" ? "default" : "outline"} size="sm" disabled={busy} onClick={() => setMode("static")}>
+            Static upload
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Dynamic icons are live URLs (older Yoto players). Yoto Player 4th Gen ignores them until Yoto adds support. Static upload saves the icon to Yoto
+          once per chapter so it also shows on the 4th Gen.
+        </p>
+      </div>
       <Button variant="outline" disabled={busy} onClick={() => file.current?.click()}>
         <ImagePlus /> {card.icon_custom ? "Choose a different picture" : "Use a picture of your own"}
       </Button>

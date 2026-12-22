@@ -182,3 +182,72 @@ async def test_custom_picture_per_chapter(env):
     await client.delete(f"/api/cards/{s}/icon/chapters/li1/2")
     assert (await client.get(f"/api/cards/{s}/icon/chapters/li1/2")).status == 404
     assert not br.store.get(s).icon_chapters
+
+
+async def test_static_icon_mode_is_per_card_and_rewrites_the_playlist(env):
+    br, client, _ = await env.make(chapter_tracks=True)
+    a = (await (await client.post("/api/cards", json={"item_id": "li1"})).json())["slot"]
+    b = (await (await client.post("/api/cards", json={"item_id": "li2"})).json())["slot"]
+
+    def displays(slot):
+        cid = br.store.get(slot).yoto_card_id
+        return [c["tracks"][0].get("display", {}) for c in env.yoto.content[cid]["content"]["chapters"]]
+
+    assert all("iconUrl16x16" in d and "icon16x16" not in d for d in displays(a))
+    r = await client.put(f"/api/cards/{a}/icon-mode", json={"mode": "static"})
+    assert r.status == 200 and (await r.json())["icon_mode"] == "static"
+    a_displays = displays(a)
+    assert all("icon16x16" in d and "iconUrl16x16" not in d for d in a_displays)
+    assert all(d["icon16x16"].startswith("yoto:#icon") for d in a_displays)
+    assert br.store.get(a).icon_playlist_mode == "static"
+    assert len(env.yoto.icons) == 3                    # one upload per chapter, cached
+    assert all("iconUrl16x16" in d for d in displays(b))   # the other card stays dynamic
+    cards = await (await client.get("/api/cards")).json()
+    assert next(c for c in cards if c["slot"] == a)["icon_mode"] == "static"
+    assert next(c for c in cards if c["slot"] == b)["icon_mode"] == "dynamic"
+
+    r = await client.put(f"/api/cards/{a}/icon-mode", json={"mode": "dynamic"})
+    assert r.status == 200 and (await r.json())["icon_mode"] == "dynamic"
+    assert all("iconUrl16x16" in d and "icon16x16" not in d for d in displays(a))
+    assert len(env.yoto.icons) == 3                    # switching back uploads nothing
+    assert (await client.put(f"/api/cards/{a}/icon-mode", json={"mode": "bogus"})).status == 400
+
+
+async def test_static_icon_mode_on_a_single_track_card(env):
+    br, client, _ = await env.make()                  # chapter_tracks false: one whole-book stream
+    a = (await (await client.post("/api/cards", json={"item_id": "li1"})).json())["slot"]
+    r = await client.put(f"/api/cards/{a}/icon-mode", json={"mode": "static"})
+    assert r.status == 200
+    cid = br.store.get(a).yoto_card_id
+    track = env.yoto.content[cid]["content"]["chapters"][0]["tracks"][0]
+    assert track["display"]["icon16x16"].startswith("yoto:#icon")
+    assert "iconUrl16x16" not in track["display"]
+
+
+async def test_static_icon_mode_falls_back_to_dynamic_without_icon_scope(env):
+    br, client, _ = await env.make(chapter_tracks=True)
+    env.yoto.icon_status = 403
+    a = (await (await client.post("/api/cards", json={"item_id": "li1"})).json())["slot"]
+    r = await client.put(f"/api/cards/{a}/icon-mode", json={"mode": "static"})
+    assert r.status == 200
+    cid = br.store.get(a).yoto_card_id
+    displays = [c["tracks"][0].get("display", {}) for c in env.yoto.content[cid]["content"]["chapters"]]
+    assert all("iconUrl16x16" in d for d in displays)
+    assert br.icon_upload_error and br.store.get(a).icon_playlist_mode == "dynamic"
+
+
+async def test_static_icon_mode_applies_when_a_playing_card_stops(env):
+    br, client, _ = await env.make(chapter_tracks=True)
+    a = (await (await client.post("/api/cards", json={"item_id": "li1"})).json())["slot"]
+    cid = br.store.get(a).yoto_card_id
+
+    def displays():
+        return [c["tracks"][0].get("display", {}) for c in env.yoto.content[cid]["content"]["chapters"]]
+
+    br.pm.by_slot[a] = object()                       # pretend the card is playing
+    r = await client.put(f"/api/cards/{a}/icon-mode", json={"mode": "static"})
+    assert r.status == 200 and (await r.json())["playing"] is True
+    assert all("iconUrl16x16" in d for d in displays())   # the playing card keeps its current playlist
+    br.pm.by_slot.pop(a)
+    await br.relayout(a)                              # after the listen ends, the relayout picks up the mode
+    assert all("icon16x16" in d and "iconUrl16x16" not in d for d in displays())

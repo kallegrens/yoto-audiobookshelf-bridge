@@ -99,6 +99,11 @@ class Bridge:
         style = own or self.store.state.icon_style
         return style if style in icons.STYLES and style != "custom" else icons.DEFAULT_STYLE
 
+    def icon_mode(self, slot) -> str:
+        """How icons reach the player: "dynamic" (live iconUrl16x16 URL, the original behaviour)
+        or "static" (uploaded icon16x16, which the 4th Gen player supports)."""
+        return "static" if slot and slot.icon_mode == "static" else "dynamic"
+
     def icon_tag(self, slot) -> str:
         """Part of the icon URLs that changes with the look, so the Yoto fetches new icons instead of
         showing cached ones. Empty for the default style, which keeps the URLs cards were made with."""
@@ -143,12 +148,14 @@ class Bridge:
             return slot.icon_custom, self.custom_icon_path(slot)
         return None
 
-    async def apply_icon_style(self, slots=None):
+    async def apply_icon_style(self, slots=None, force: bool = False):
         """Rewrite the playlists whose icon URLs no longer match their style. A card that is playing
-        (or holds an offline copy) keeps its icons until it stops (relayout) or goes back to streaming."""
+        (or holds an offline copy) keeps its icons until it stops (relayout) or goes back to streaming.
+        force: rewrite even when the icon URL is unchanged (changing dynamic <-> static delivery)."""
         for slot in list(slots if slots is not None else self.store.state.slots.values()):
             if (not slot.yoto_card_id or not slot.stream_url or slot.offline or slot.slot in self.pm.by_slot
-                    or slot.icon_url == self.icon_url(slot.slot)):
+                    or (not force and slot.icon_url == self.icon_url(slot.slot)
+                        and slot.icon_playlist_mode == self.icon_mode(slot))):
                 continue
             try:
                 await self.save_playlist(slot, cover=False)
@@ -243,7 +250,8 @@ class Bridge:
             return
         try:
             if (chapter_tracks.same_layout(slot, await self.build_layout(slot))
-                    and slot.icon_url == self.icon_url(slot.slot)):
+                    and slot.icon_url == self.icon_url(slot.slot)
+                    and slot.icon_playlist_mode == self.icon_mode(slot)):
                 return                               # same book(s): keep the numbering the player remembers
             await self.save_playlist(slot, cover=False)
         except Exception as e:
@@ -294,8 +302,8 @@ class Bridge:
         return icons.render_style(style, await self.cover16(item_id), number, fraction, seed=f"{item_id}:{number or 0}")
 
     async def uploaded_icon(self, slot, item_id: str, pos: float) -> str | None:
-        """An uploaded Yoto icon for the chapter at pos (for offline copies), reused across copies.
-        None when uploads are not allowed (the Yoto app lacks the user:icons:manage scope)."""
+        """An uploaded Yoto icon for the chapter at pos (offline copies and static icon mode), reused
+        across cards. None when uploads are not allowed (the Yoto app lacks the user:icons:manage scope)."""
         style = self.icon_style(slot)
         if not self.cfg.chapter_icons or style == "none":
             return None
@@ -315,7 +323,7 @@ class Bridge:
                 ref = await self.yoto.upload_icon(await self.icon_png(slot, item_id, pos), f"abs-{item_id[:8]}-{number or 0}")
             except Exception as e:
                 self.icon_upload_error = str(e)[:200]
-                log.warning("chapter icons for offline copies are off: icon upload failed (%s). "
+                log.warning("static chapter icons are off: icon upload failed (%s). "
                             "Add the user:icons:manage scope to the Yoto app and press Connect Yoto again.", e)
                 return None
             self.store.state.icons[key] = ref
@@ -353,22 +361,41 @@ class Bridge:
             lid = chapter_tracks.store_layout(slot, segs)
             multi = len({s.item_id for s in segs}) > 1
             base = f"{self.cfg.public_url}/s"
-            tracks = [{"key": f"{i:02d}", "title": self.track_title(seg, multi), "url": f"{base}/{slot.slot}/{lid}/{i}.mp3",
-                       "icon_url": self.track_icon_url(slot, lid, i)}
-                      for i, seg in enumerate(segs, 1)]
+            static = self.icon_mode(slot) == "static"
+            tracks = []
+            for i, seg in enumerate(segs, 1):
+                t = {"key": f"{i:02d}", "title": self.track_title(seg, multi), "url": f"{base}/{slot.slot}/{lid}/{i}.mp3"}
+                icon = await self.uploaded_icon(slot, seg.item_id, seg.start + 0.5) if static else None
+                if icon:
+                    t["icon"] = icon
+                else:
+                    t["icon_url"] = self.track_icon_url(slot, lid, i)
+                tracks.append(t)
             slot.yoto_card_id = await self.yoto.save_stream_tracks_playlist(
                 title, tracks, card_id=slot.yoto_card_id or None, cover_url=cover_url, description=description)
             slot.yoto_title, slot.stream_url, slot.icon_url = title, self.playlist_url(slot), self.icon_url(slot.slot)
+            # If static upload fell back to dynamic URLs, remember what was actually written so a later
+            # reconnect/relayout retries the static upload.
+            slot.icon_playlist_mode = "static" if static and all(t.get("icon") for t in tracks) else "dynamic"
             self.store.save()
-            log.info("Yoto playlist %s: %d chapter tracks from %s", title, len(tracks),
-                     f"{segs[0].book} ch. {segs[0].number}" if segs else "-")
+            log.info("Yoto playlist %s: %d chapter tracks from %s (%s icons)", title, len(tracks),
+                     f"{segs[0].book} ch. {segs[0].number}" if segs else "-", slot.icon_playlist_mode)
             return
+        icon = None
+        if self.icon_mode(slot) == "static" and slot.item_id:
+            try:
+                prog = await self.abs.progress(slot.item_id, self.pm.key_for(slot, slot.device_id)) or {}
+                pos = float(prog.get("currentTime") or 0)
+            except ABSError:
+                pos = 0.0
+            icon = await self.uploaded_icon(slot, slot.item_id, pos)
         slot.yoto_card_id = await self.yoto.save_stream_playlist(
             title, self.stream_url(slot.slot), card_id=slot.yoto_card_id or None, cover_url=cover_url,
             description="" if slot.kind == "card" else
             "Used by the Yoto bridge to play any Audiobookshelf book on this player. No card needed.",
-            icon_url=self.icon_url(slot.slot) or None)
+            icon_url=None if icon else (self.icon_url(slot.slot) or None), icon=icon)
         slot.yoto_title, slot.stream_url, slot.icon_url = title, self.stream_url(slot.slot), self.icon_url(slot.slot)
+        slot.icon_playlist_mode = "static" if icon else "dynamic"
         self.store.save()
 
     async def refresh_playlist_urls(self):
@@ -376,8 +403,10 @@ class Bridge:
         for slot in list(self.store.state.slots.values()):
             if slot.offline:
                 continue                 # holds an offline copy; the stream URL goes back on "Back to streaming"
-            if slot.yoto_card_id and slot.stream_url and (slot.stream_url != self.playlist_url(slot)
-                                                          or slot.icon_url != self.icon_url(slot.slot)):
+            if slot.yoto_card_id and slot.stream_url and (
+                    slot.stream_url != self.playlist_url(slot)
+                    or slot.icon_url != self.icon_url(slot.slot)
+                    or slot.icon_playlist_mode != self.icon_mode(slot)):
                 log.info("updating Yoto playlist %s to %s", slot.yoto_title, self.playlist_url(slot))
                 await self.save_playlist(slot)
             elif slot.yoto_card_id and self.chapter_mode(slot) and slot.slot not in self.pm.by_slot:
@@ -1128,6 +1157,21 @@ async def api_card_icon(request):
     return web.json_response({"ok": True, "icon_style": slot.icon_style, "playing": slot.slot in br.pm.by_slot})
 
 
+async def api_card_icon_mode(request):
+    """How this card's pixel icons are delivered: "dynamic" (live URL, the default) or "static"
+    (uploaded icon16x16, which the Yoto Player 4th Gen supports)."""
+    require_pin(request)
+    br: Bridge = request.app[BRIDGE]
+    slot = _card(br, request)
+    mode = (await request.json()).get("mode") or ""
+    if mode not in ("dynamic", "static"):
+        raise web.HTTPBadRequest(text="icon mode must be dynamic or static")
+    slot.icon_mode = mode
+    br.store.save()
+    await br.apply_icon_style([slot], force=True)
+    return web.json_response({"ok": True, "icon_mode": slot.icon_mode, "playing": slot.slot in br.pm.by_slot})
+
+
 async def api_card_icon_image(request):
     """A picture of the owner's choosing for a card (any image format ffmpeg reads), shrunk to
     16x16; the card switches to the custom style."""
@@ -1276,7 +1320,8 @@ async def api_cards(request):
                                "stream_url": br.stream_url(s.slot), "offline": _offline_info(br, s),
                                "series_id": s.series_id, "series_name": s.series_name, "speed": s.speed,
                                "own_place": s.own_place,
-                               "icon_style": s.icon_style, "icon_custom": bool(s.icon_custom),
+                               "icon_style": s.icon_style, "icon_mode": br.icon_mode(s),
+                               "icon_custom": bool(s.icon_custom),
                                "icon_chapters": len(s.icon_chapters), "ai_job": br.ai.status(s.slot),
                                "group_kind": (s.group_kind or "series") if s.series_id else ""}
                               for s in br.store.cards()])
@@ -1468,6 +1513,7 @@ def make_app(br: Bridge) -> web.Application:
     r.add_put("/api/cards/{slot}/speed", api_card_speed)
     r.add_put("/api/cards/{slot}/own-place", api_card_own_place)
     r.add_put("/api/cards/{slot}/icon", api_card_icon)
+    r.add_put("/api/cards/{slot}/icon-mode", api_card_icon_mode)
     r.add_put("/api/cards/{slot}/icon/image", api_card_icon_image)
     r.add_get("/api/cards/{slot}/icon.png", api_card_icon_preview)
     r.add_get("/api/cards/{slot}/icon/chapters", api_card_chapter_icons)

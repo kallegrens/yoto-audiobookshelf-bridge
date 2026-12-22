@@ -35,6 +35,8 @@ class Slot:
     offline: dict = field(default_factory=dict)  # offline copy on this card (see offline.py); empty = streaming
     speed: float = 0.0             # playback speed for this card; 0 = the player's speed
     icon_style: str = ""           # pixel icon style for this card (icons.STYLES); "" = the default style
+    icon_mode: str = "dynamic"     # "dynamic" = iconUrl16x16 URL; "static" = uploaded icon16x16 (works on 4th Gen)
+    icon_playlist_mode: str = "dynamic"  # icon_mode last written into the Yoto playlist
     icon_custom: str = ""          # hash of this card's own picture (custom style), kept in <data_dir>/icons/
     icon_chapters: dict = field(default_factory=dict)  # "<item>:<chapter>" -> hash of that chapter's own picture
     own_place: bool = False        # keeps its own place: listening is never written to ABS (localprogress.py)
