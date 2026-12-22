@@ -701,8 +701,14 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
     if rng:
         rng = parse_range(request.headers.get("Range"), total)
         if rng[0] >= total:
+            # Yoto 4th Gen asks for a range at EOF when Next is pressed on the last
+            # stream track (or on a one-track card). A 416 makes it show the
+            # "problem playing this audio" icon; answer with the final byte as a
+            # normal 206 so it ends the track cleanly.
             br.pm.close_stream(pb)
-            return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+            last = max(0, total - 1)
+            return web.Response(status=206, headers={**headers, "Content-Range": f"bytes {last}-{last}/{total}",
+                                                     "Content-Length": "1"}, body=b"\xff")
         n = rng[1] - rng[0] + 1
         end_sec = pb.base + (rng[1] + 1) / br.pm.rate(pb)
         resp = web.StreamResponse(status=206, headers={**headers, "Content-Range": f"bytes {rng[0]}-{rng[1]}/{total}"})
