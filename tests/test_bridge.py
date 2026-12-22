@@ -259,7 +259,8 @@ async def test_phone_play_on_yoto(env):
     track = posted["content"]["chapters"][0]["tracks"][0]
     assert track == {"key": "01", "title": "Audiobookshelf on Mini", "overlayLabel": "1", "type": "stream",
                      "format": "mp3", "trackUrl": f"http://bridge.test:8080/s/{remote.slot}.mp3",
-                     "display": {"iconUrl16x16": f"http://bridge.test:8080/s/icon/{remote.slot}.png"}}
+                     "display": {"iconUrl16x16": f"http://bridge.test:8080/s/icon/{remote.slot}.png"},
+                     "events": {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}}
     env.abs.progress["li2"] = {"currentTime": 33.0, "duration": 60.0}
     r = await client.post("/api/play", json={"device_id": "dev-mini", "item_id": "li2"})
     assert r.status == 200
@@ -510,6 +511,8 @@ async def test_make_offline_uploads_chapters_from_abs_position(env):
     t = chapters[0]["tracks"][0]
     assert t["type"] == "audio" and t["trackUrl"] == "yoto:#sha-up1" and t["duration"] == 10
     assert "Chapter 2" in chapters[0]["title"]
+    assert "events" not in chapters[0]["tracks"][0]
+    assert chapters[-1]["tracks"][0]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
 
 
 async def test_offline_positions_sync_to_abs(env):
@@ -820,6 +823,12 @@ async def test_tracks_go_offline_one_by_one_while_the_rest_stream(env, monkeypat
              if p["content"]["chapters"] and len(p["content"]["chapters"]) == 3]
     # track 3 streaming from the bridge counts as the card playing, so the list after track 2 waits
     assert kinds[-3:] == [["stream"] * 3, ["audio", "stream", "stream"], ["audio"] * 3]
+    for post in env.yoto.posts:
+        chapters = post["content"]["chapters"]
+        if len(chapters) == 3:
+            tracks = [c["tracks"][0] for c in chapters]
+            assert "events" not in tracks[0] and "events" not in tracks[1]
+            assert tracks[-1]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
     assert seen[1] == [True, False, False] and seen[2] is True
     assert env.abs.progress["li1"]["currentTime"] == 6                  # track 1 synced while uploading
 
@@ -1611,6 +1620,23 @@ async def test_chapter_tracks_number_chapters_from_one(env):
     assert tracks[1]["display"]["iconUrl16x16"] == f"http://bridge.test:8080/s/icon/{slot}/{s.layout_id}/2.png"
     r = await client.get(f"/s/icon/{slot}/{s.layout_id}/2.png")
     assert white_pixels(decode_png(await r.read())[2]) == white_pixels(decode_png(icons.render(None, 2))[2])
+
+
+async def test_only_the_last_chapter_track_stops_on_the_right_button(env):
+    br, client, _ = await env.make(chapter_tracks=True)
+    await _chapter_card(env, client, progress=25.0)
+    tracks = _tracks_of(env.yoto.posts[-1])
+    assert len(tracks) == 3
+    assert "events" not in tracks[0] and "events" not in tracks[1]
+    assert tracks[-1]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
+
+
+async def test_single_stream_track_stops_on_the_right_button(env):
+    br, client, _ = await env.make()                  # one whole-book stream
+    await client.post("/api/cards", json={"item_id": "li1"})
+    tracks = _tracks_of(env.yoto.posts[-1])
+    assert len(tracks) == 1
+    assert tracks[0]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
 
 
 async def test_tap_resumes_on_the_listeners_track_and_next_previous_play_whole_chapters(env):
