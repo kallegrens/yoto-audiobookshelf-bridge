@@ -701,15 +701,20 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
     if rng:
         rng = parse_range(request.headers.get("Range"), total)
     if rng and rng[0] >= total:
-        # Yoto 4th Gen after a right-button stop on the last track: pressing play asks for
-        # a range at the end of the track instead of starting over. A 416 shows its error
-        # icon and a 206 last byte loops one byte at a time. Ignore the range and send the
-        # whole track as a normal 200 from where the bridge resumes, so play restarts.
-        log.info("%s: range starts at EOF; restarting playback from %.0fs", pb.title or slot.slot, pb.base)
+        # Yoto 4th Gen sends a range at EOF when Next is pressed on the final stream track.
+        # That button should do nothing (as in Audiobookshelf, where Next is disabled on the
+        # last track). A 416 shows its error icon and a 206 last byte loops. Instead, send
+        # the rest of the track as a normal 200 starting at the current playback position,
+        # so the player simply carries on from where it was. The same response resumes a
+        # stopped player that asks for EOF when Play is pressed.
+        cur = min(max(pb.base, br.pm.position(pb)), max(pb.base, pb.duration - 0.1))
+        pb.base, pb.resume_at = cur, cur
         pb.main_started = time.time()
         pb.main_bytes = 0
         pb.event_offset = None
         pb.paused_at, pb.paused_total, pb.pause_pos = None, 0.0, None
+        total = br.pm.length_bytes(pb)
+        log.info("%s: range at EOF; continuing from %.0fs", pb.title or slot.slot, cur)
         start_sec, end_sec = pb.base, pb.duration
         n, first_byte, main = total, 0, True
         resp = web.StreamResponse(status=200, headers=headers)
