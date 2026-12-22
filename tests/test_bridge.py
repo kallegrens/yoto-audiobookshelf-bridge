@@ -49,6 +49,24 @@ async def test_stream_starts_at_abs_position(env):
     assert ("play", "li1", f"yoto-{s.slot}") in env.abs.calls
 
 
+async def test_range_at_eof_restarts_full_track_instead_of_error(env):
+    """After a right-button stop on the last track, the 4th Gen asks for a range at EOF when
+    play is pressed. Ignore the range and send the whole track as 200 so play restarts."""
+    br, client, _ = await env.make()
+    env.abs.progress["li1"] = {"currentTime": 25.0, "duration": 60.0}
+    s = card(br)
+    r = await client.get(f"/s/{s.slot}.mp3")
+    await r.read()
+    total = 40 * BYTERATE
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": f"bytes={total}-{total + 127}"})
+    assert r.status == 200
+    assert "Content-Range" not in r.headers
+    assert int(r.headers["Content-Length"]) == total
+    body = await r.read()
+    assert len(body) == total
+    assert abs(tone_at(body) - 880) < 40          # back at the saved 20 s resume point
+
+
 async def test_finished_book_restarts(env):
     br, client, _ = await env.make()
     env.abs.progress["li1"] = {"currentTime": 59.0, "duration": 60.0}
