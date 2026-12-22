@@ -116,6 +116,7 @@ export type CardSlot = {
   speed: number // 0 = the player's speed
   own_place: boolean // keeps its own place: listening is never written to Audiobookshelf
   icon_style: string // "" = the default style
+  icon_mode: "dynamic" | "static" // dynamic URL icons, or uploaded static icons for 4th Gen
   icon_custom: boolean // a picture of the owner's own is uploaded
   icon_chapters: number // chapters with a picture of their own
   ai_job?: AIJob | null

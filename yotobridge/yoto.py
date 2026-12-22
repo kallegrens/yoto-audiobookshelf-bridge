@@ -176,17 +176,19 @@ class YotoAPI:
 
     async def save_stream_playlist(self, title: str, stream_url: str, card_id: str | None = None,
                                    cover_url: str | None = None, description: str = "",
-                                   icon_url: str | None = None) -> str:
+                                   icon_url: str | None = None, icon: str | None = None) -> str:
         """Create (or, with card_id, overwrite) a playlist whose single track is a stream from the bridge.
         Overwriting replaces the playlist's audio, which is how an existing MYO card is repurposed
         without re-linking it in the Yoto app. icon_url: a 16x16 PNG the player shows on its display
-        (yoto.dev "dynamic icons", display.iconUrl16x16)."""
+        (yoto.dev "dynamic icons", display.iconUrl16x16); icon: an uploaded icon reference
+        (display.icon16x16, "yoto:#...") for players that do not support dynamic icons."""
         track = {"key": "01", "title": title, "overlayLabel": "1",
                  "type": "stream", "format": "mp3", "trackUrl": stream_url}
         chapter = {"key": "01", "title": title, "overlayLabel": "1", "tracks": [track]}
-        if icon_url:
-            track["display"] = {"iconUrl16x16": icon_url}
-            chapter["display"] = {"iconUrl16x16": icon_url}
+        display = {"icon16x16": icon} if icon else ({"iconUrl16x16": icon_url} if icon_url else None)
+        if display:
+            track["display"] = display
+            chapter["display"] = display
         body: dict = {
             "title": title,
             "content": {"chapters": [chapter]},
@@ -199,7 +201,7 @@ class YotoAPI:
         try:
             r = await self._req("POST", "/content", json=body)
         except RuntimeError as e:
-            if not icon_url:
+            if not display:
                 raise
             # never let the icon cost the card its audio
             log.warning("Yoto refused the playlist with a chapter icon (%s); saving it without", e)
@@ -212,15 +214,24 @@ class YotoAPI:
     async def save_stream_tracks_playlist(self, title: str, tracks: list[dict], card_id: str | None = None,
                                           cover_url: str | None = None, description: str = "") -> str:
         """Create or overwrite a playlist of stream tracks, one chapter each (chapters as tracks):
-        tracks are {"key", "title", "url", "icon_url"}. The player's next/previous move between them."""
+        tracks are {"key", "title", "url"} plus either "icon" (uploaded yoto:#... for icon16x16) or
+        "icon_url" (dynamic iconUrl16x16). The player's next/previous move between them."""
+        def display_for(t: dict) -> dict | None:
+            if t.get("icon"):
+                return {"icon16x16": t["icon"]}
+            if t.get("icon_url"):
+                return {"iconUrl16x16": t["icon_url"]}
+            return None
+
         def body(with_icons: bool) -> dict:
             chapters = []
             for t in tracks:
                 track = {"key": t["key"], "title": t["title"], "overlayLabel": str(int(t["key"])),
                          "type": "stream", "format": "mp3", "trackUrl": t["url"]}
                 chapter = {"key": t["key"], "title": t["title"], "overlayLabel": str(int(t["key"])), "tracks": [track]}
-                if with_icons and t.get("icon_url"):
-                    track["display"] = chapter["display"] = {"iconUrl16x16": t["icon_url"]}
+                display = display_for(t) if with_icons else None
+                if display:
+                    track["display"] = chapter["display"] = display
                 chapters.append(chapter)
             b: dict = {"title": title, "content": {"chapters": chapters},
                        "metadata": {"description": description or "Streams from Audiobookshelf via the Yoto bridge"}}
@@ -232,7 +243,7 @@ class YotoAPI:
         try:
             r = await self._req("POST", "/content", json=body(True))
         except RuntimeError as e:
-            if not any(t.get("icon_url") for t in tracks):
+            if not any(t.get("icon") or t.get("icon_url") for t in tracks):
                 raise
             log.warning("Yoto refused the playlist with chapter icons (%s); saving it without", e)
             r = await self._req("POST", "/content", json=body(False))
