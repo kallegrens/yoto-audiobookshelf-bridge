@@ -32,6 +32,20 @@ class YotoLoginError(Exception):
     """The browser login could not be completed; the message is shown on the phone page."""
 
 
+LAST_TRACK_EVENTS = {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
+
+
+def _stop_on_last_track(chapters: list[dict]) -> None:
+    """Keep the player from asking for a non-existent next track at the end of a card.
+
+    The 4th Gen handles Next on its final stream track as an HTTP Range request past the
+    end. A 416 shows the error icon and a 206 last byte makes it loop one byte at a time.
+    A track event lets the player stop locally instead, with no request to the bridge.
+    """
+    if chapters and chapters[-1].get("tracks"):
+        chapters[-1]["tracks"][-1]["events"] = {k: dict(v) for k, v in LAST_TRACK_EVENTS.items()}
+
+
 class YotoAuth:
     """Browser login (authorization code + PKCE, what yoto.dev asks new apps to use; device-code
     is deprecated and refused for new clients) and token refresh. Refresh tokens are single-use,
@@ -194,6 +208,7 @@ class YotoAPI:
             "content": {"chapters": [chapter]},
             "metadata": {"description": description or "Streams from Audiobookshelf via the Yoto bridge"},
         }
+        _stop_on_last_track([chapter])
         if cover_url:
             body["metadata"]["cover"] = {"imageL": cover_url}
         if card_id:
@@ -233,6 +248,7 @@ class YotoAPI:
                 if display:
                     track["display"] = chapter["display"] = display
                 chapters.append(chapter)
+            _stop_on_last_track(chapters)
             b: dict = {"title": title, "content": {"chapters": chapters},
                        "metadata": {"description": description or "Streams from Audiobookshelf via the Yoto bridge"}}
             if cover_url:
@@ -307,6 +323,7 @@ class YotoAPI:
             if t.get("icon"):
                 chapter["display"] = {"icon16x16": t["icon"]}
             chapters.append(chapter)
+        _stop_on_last_track(chapters)
         size = sum(t.get("fileSize") or 0 for t in tracks)
         body: dict = {"title": title, "cardId": card_id, "content": {"chapters": chapters},
                       "metadata": {"description": description,
@@ -342,6 +359,7 @@ class YotoAPI:
             if display:
                 chapter["display"] = display
             chapters.append(chapter)
+        _stop_on_last_track(chapters)
         body: dict = {"title": title, "cardId": card_id, "content": {"chapters": chapters},
                       "metadata": {"description": description}}
         if cover_url:
