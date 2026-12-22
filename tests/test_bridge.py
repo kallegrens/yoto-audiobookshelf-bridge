@@ -49,22 +49,41 @@ async def test_stream_starts_at_abs_position(env):
     assert ("play", "li1", f"yoto-{s.slot}") in env.abs.calls
 
 
-async def test_range_at_eof_restarts_full_track_instead_of_error(env):
-    """After a right-button stop on the last track, the 4th Gen asks for a range at EOF when
-    play is pressed. Ignore the range and send the whole track as 200 so play restarts."""
+async def test_range_at_eof_while_playing_continues_from_current_position(env):
+    """Right button on the last track should do nothing: ignore the EOF range and keep
+    playing from the current position instead of erroring or restarting the track."""
     br, client, _ = await env.make()
     env.abs.progress["li1"] = {"currentTime": 25.0, "duration": 60.0}
     s = card(br)
     r = await client.get(f"/s/{s.slot}.mp3")
     await r.read()
+    pb = br.pm.by_slot[s.slot]
+    br.pm.position = lambda _pb: 25.0             # listener is 5 s past the 20 s resume point
+    cur = 25.0
     total = 40 * BYTERATE
     r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": f"bytes={total}-{total + 127}"})
     assert r.status == 200
     assert "Content-Range" not in r.headers
-    assert int(r.headers["Content-Length"]) == total
     body = await r.read()
-    assert len(body) == total
-    assert abs(tone_at(body) - 880) < 40          # back at the saved 20 s resume point
+    assert abs(duration_of(body) - (60 - cur)) < 1.0
+    assert abs(tone_at(body) - 880) < 40          # still in part 2, not restarted at 20 s
+    assert abs(pb.base - cur) < 0.1
+
+
+async def test_range_at_eof_after_stop_resumes_from_saved_position(env):
+    """Play after a stop can also ask for EOF; send the track from the saved position."""
+    br, client, _ = await env.make()
+    env.abs.progress["li1"] = {"currentTime": 25.0, "duration": 60.0}
+    s = card(br)
+    r = await client.get(f"/s/{s.slot}.mp3")
+    await r.read()
+    br.pm.on_event("dev-mini", {"cardId": "none", "playbackStatus": "stopped"})
+    total = 40 * BYTERATE
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": f"bytes={total}-{total + 127}"})
+    assert r.status == 200
+    body = await r.read()
+    assert abs(duration_of(body) - 40.0) < 1.0    # resumes from the saved 20 s point
+    assert abs(tone_at(body) - 880) < 40
 
 
 async def test_finished_book_restarts(env):
@@ -277,8 +296,7 @@ async def test_phone_play_on_yoto(env):
     track = posted["content"]["chapters"][0]["tracks"][0]
     assert track == {"key": "01", "title": "Audiobookshelf on Mini", "overlayLabel": "1", "type": "stream",
                      "format": "mp3", "trackUrl": f"http://bridge.test:8080/s/{remote.slot}.mp3",
-                     "display": {"iconUrl16x16": f"http://bridge.test:8080/s/icon/{remote.slot}.png"},
-                     "events": {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}}
+                     "display": {"iconUrl16x16": f"http://bridge.test:8080/s/icon/{remote.slot}.png"}}
     env.abs.progress["li2"] = {"currentTime": 33.0, "duration": 60.0}
     r = await client.post("/api/play", json={"device_id": "dev-mini", "item_id": "li2"})
     assert r.status == 200
@@ -529,8 +547,6 @@ async def test_make_offline_uploads_chapters_from_abs_position(env):
     t = chapters[0]["tracks"][0]
     assert t["type"] == "audio" and t["trackUrl"] == "yoto:#sha-up1" and t["duration"] == 10
     assert "Chapter 2" in chapters[0]["title"]
-    assert "events" not in chapters[0]["tracks"][0]
-    assert chapters[-1]["tracks"][0]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
 
 
 async def test_offline_positions_sync_to_abs(env):
@@ -841,12 +857,6 @@ async def test_tracks_go_offline_one_by_one_while_the_rest_stream(env, monkeypat
              if p["content"]["chapters"] and len(p["content"]["chapters"]) == 3]
     # track 3 streaming from the bridge counts as the card playing, so the list after track 2 waits
     assert kinds[-3:] == [["stream"] * 3, ["audio", "stream", "stream"], ["audio"] * 3]
-    for post in env.yoto.posts:
-        chapters = post["content"]["chapters"]
-        if len(chapters) == 3:
-            tracks = [c["tracks"][0] for c in chapters]
-            assert "events" not in tracks[0] and "events" not in tracks[1]
-            assert tracks[-1]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
     assert seen[1] == [True, False, False] and seen[2] is True
     assert env.abs.progress["li1"]["currentTime"] == 6                  # track 1 synced while uploading
 
@@ -1640,21 +1650,13 @@ async def test_chapter_tracks_number_chapters_from_one(env):
     assert white_pixels(decode_png(await r.read())[2]) == white_pixels(decode_png(icons.render(None, 2))[2])
 
 
-async def test_only_the_last_chapter_track_stops_on_the_right_button(env):
+async def test_playlists_do_not_use_interactive_track_events(env):
+    """The 4th Gen does not support interactive-card events; don't send them."""
     br, client, _ = await env.make(chapter_tracks=True)
     await _chapter_card(env, client, progress=25.0)
     tracks = _tracks_of(env.yoto.posts[-1])
     assert len(tracks) == 3
-    assert "events" not in tracks[0] and "events" not in tracks[1]
-    assert tracks[-1]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
-
-
-async def test_single_stream_track_stops_on_the_right_button(env):
-    br, client, _ = await env.make()                  # one whole-book stream
-    await client.post("/api/cards", json={"item_id": "li1"})
-    tracks = _tracks_of(env.yoto.posts[-1])
-    assert len(tracks) == 1
-    assert tracks[0]["events"] == {"onEnd": {"cmd": "stop"}, "onRhb": {"cmd": "stop"}}
+    assert all("events" not in t for t in tracks)
 
 
 async def test_tap_resumes_on_the_listeners_track_and_next_previous_play_whole_chapters(env):
