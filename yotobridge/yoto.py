@@ -327,16 +327,16 @@ class YotoAPI:
         for t in tracks:
             label = str(int(t["key"]))
             if t.get("sha"):
+                display = {"icon16x16": t["icon"]} if t.get("icon") else None
                 track = {"key": t["key"], "title": t["title"], "overlayLabel": label, "type": "audio",
                          "trackUrl": f"yoto:#{t['sha']}", "duration": t.get("duration"), "fileSize": t.get("fileSize"),
                          "channels": t.get("channels"), "format": t.get("format"),
-                         "display": {"icon16x16": t["icon"]} if t.get("icon") else None}
-                display = {"icon16x16": t["icon"]} if t.get("icon") else None
+                         "display": display}
             else:
+                display = ({"icon16x16": t["icon"]} if t.get("icon") else
+                           {"iconUrl16x16": t["icon_url"]} if t.get("icon_url") else None)
                 track = {"key": t["key"], "title": t["title"], "overlayLabel": label, "type": "stream",
-                         "format": "mp3", "trackUrl": t["url"],
-                         "display": {"iconUrl16x16": t["icon_url"]} if t.get("icon_url") else None}
-                display = {"iconUrl16x16": t["icon_url"]} if t.get("icon_url") else None
+                         "format": "mp3", "trackUrl": t["url"], "display": display}
             chapter = {"key": t["key"], "title": t["title"], "overlayLabel": label,
                        "tracks": [{k: v for k, v in track.items() if v is not None}]}
             if display:

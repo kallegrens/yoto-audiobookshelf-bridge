@@ -412,9 +412,19 @@ class OfflineManager:
                     and time.time() - state["at"] < LIVE_SECONDS:
                 return
             base = f"{cfg.public_url}/s"
-            entries = [{**info, "key": f"{i + 1:02d}", "title": titles[i]} if info else
-                       {"key": f"{i + 1:02d}", "title": titles[i], "url": f"{base}/{slot.slot}/{lid}/{i + 1}.mp3",
-                        "icon_url": br.track_icon_url(slot, lid, i + 1)} for i, info in enumerate(infos)]
+            entries = []
+            for i, info in enumerate(infos):
+                if info:
+                    entries.append({**info, "key": f"{i + 1:02d}", "title": titles[i]})
+                    continue
+                entry = {"key": f"{i + 1:02d}", "title": titles[i], "url": f"{base}/{slot.slot}/{lid}/{i + 1}.mp3"}
+                icon = (await br.uploaded_icon(slot, segments[i]["item_id"], segments[i]["start"] + 0.5)
+                        if br.icon_mode(slot) == "static" else None)
+                if icon:
+                    entry["icon"] = icon
+                else:
+                    entry["icon_url"] = br.track_icon_url(slot, lid, i + 1)
+                entries.append(entry)
             try:
                 await br.yoto.save_mixed_playlist(name, entries, card_id=slot.yoto_card_id, cover_url=cover_url,
                                                   description=f"Offline copy being made: {count} of "

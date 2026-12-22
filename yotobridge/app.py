@@ -379,7 +379,7 @@ class Bridge:
             slot.icon_playlist_mode = "static" if static and all(t.get("icon") for t in tracks) else "dynamic"
             self.store.save()
             log.info("Yoto playlist %s: %d chapter tracks from %s (%s icons)", title, len(tracks),
-                     f"{segs[0].book} ch. {segs[0].number}" if segs else "-", self.icon_mode(slot))
+                     f"{segs[0].book} ch. {segs[0].number}" if segs else "-", slot.icon_playlist_mode)
             return
         icon = None
         if self.icon_mode(slot) == "static" and slot.item_id:
@@ -1320,7 +1320,7 @@ async def api_cards(request):
                                "stream_url": br.stream_url(s.slot), "offline": _offline_info(br, s),
                                "series_id": s.series_id, "series_name": s.series_name, "speed": s.speed,
                                "own_place": s.own_place,
-                               "icon_style": s.icon_style, "icon_mode": s.icon_mode or "dynamic",
+                               "icon_style": s.icon_style, "icon_mode": br.icon_mode(s),
                                "icon_custom": bool(s.icon_custom),
                                "icon_chapters": len(s.icon_chapters), "ai_job": br.ai.status(s.slot),
                                "group_kind": (s.group_kind or "series") if s.series_id else ""}
