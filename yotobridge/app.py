@@ -31,6 +31,7 @@ from .localprogress import LocalProgress
 from .sources import Sources
 from .store import Store
 from .streamer import Encoder
+from .stream_cache import StreamCache
 from .yoto import YotoAPI, YotoAuth, YotoControl, YotoLoginError, YotoNotLoggedIn
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ class Bridge:
         self.icon_library = IconLibrary(self.yoto, cfg.data_dir)
         self.ai = AIPictures(self, AISettings.parse(cfg.ai_pictures))
         self.pm = PlaybackManager(cfg, self.abs, self.store)
+        self.stream_cache = StreamCache(self.encoder, self.pm)   # local patch: encode each stream once
         factory = control_factory or (lambda: YotoControl(self.auth, cfg.card_uri_format, self.on_yoto_event))
         self.control = factory()
         self.pm.control = self.control
@@ -674,13 +676,25 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
         resp = web.StreamResponse(status=200, headers=headers)
     resp.content_length = n
     main = start_byte == 0
+    # local patch: players that fetch in small ranges get them from one encoding (stream_cache.py), and a
+    # range that carries on from what was delivered counts as delivered (the position is capped by it)
+    first_byte = rng[0] if rng else 0
+    onward = not main and first_byte <= pb.main_bytes + 65536
+    cached = br.stream_cache.get(pb)
     try:
         await resp.prepare(request)
-        src = br.pm.audio(br.encoder, pb, start_sec, end_sec)
+        if br.stream_cache.serves(cached, first_byte):
+            src = br.stream_cache.read(cached, first_byte, n)
+        else:
+            src = br.pm.audio(br.encoder, pb, start_sec, end_sec)
         first = main
+        sent = 0
         async for chunk in br.encoder.exact(src, n):
             await resp.write(chunk)
             br.pm.on_bytes(pb, len(chunk), main)
+            sent += len(chunk)
+            if onward:
+                pb.main_bytes = max(pb.main_bytes, first_byte + sent)
             if first:
                 first = False
                 log.info("%s: first audio sent %.2fs after the request%s", pb.title or slot.slot,
