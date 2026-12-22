@@ -634,6 +634,16 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
         headers["Content-Length"] = str(await head_length())
         return web.Response(headers=headers)
 
+    # A Yoto 4th Gen probes with Range: bytes=0-0 before fetching the audio. Starting
+    # an ABS session and ffmpeg for that one-byte probe can take longer than the
+    # player's timeout, and it then reports "There was an error playing this content"
+    # without ever asking for the audio. The probe only needs the total length, so
+    # answer it without opening a playback.
+    if request.headers.get("Range") == "bytes=0-0":
+        total = await head_length()
+        return web.Response(status=206, headers={**headers, "Content-Range": f"bytes 0-0/{total}",
+                                                 "Content-Length": "1"}, body=b"\xff")
+
     total_guess = 10**12
     rng = parse_range(request.headers.get("Range"), total_guess)
     start_byte = rng[0] if rng else 0
