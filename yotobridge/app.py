@@ -626,6 +626,18 @@ async def stream_track(request: web.Request) -> web.StreamResponse:
     return await _respond(request, br, slot, lambda start_byte: br.pm.open_track(slot, start_byte, ip, req), head_length)
 
 
+async def length_probe(head_length, headers) -> web.Response:
+    """Answer the 4th gen's `Range: bytes=0-0` probe from the track length alone.
+
+    It only needs the total length. Opening an ABS session and ffmpeg for one byte took
+    longer than the player's timeout, so it reported "There was an error playing this
+    content" without ever asking for audio.
+    """
+    total = await head_length()
+    return web.Response(status=206, headers={**headers, "Content-Range": f"bytes 0-0/{total}",
+                                             "Content-Length": "1"}, body=b"\xff")
+
+
 async def _respond(request, br: Bridge, slot, opener, head_length) -> web.StreamResponse:
     t0 = time.monotonic()
     ip = request.remote
@@ -636,15 +648,10 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
         headers["Content-Length"] = str(await head_length())
         return web.Response(headers=headers)
 
-    # A Yoto 4th Gen probes with Range: bytes=0-0 before fetching the audio. Starting
-    # an ABS session and ffmpeg for that one-byte probe can take longer than the
-    # player's timeout, and it then reports "There was an error playing this content"
-    # without ever asking for the audio. The probe only needs the total length, so
-    # answer it without opening a playback.
+    # A Yoto 4th Gen probes with Range: bytes=0-0 before fetching the audio. Answer it
+    # from the length; see length_probe().
     if request.headers.get("Range") == "bytes=0-0":
-        total = await head_length()
-        return web.Response(status=206, headers={**headers, "Content-Range": f"bytes 0-0/{total}",
-                                                 "Content-Length": "1"}, body=b"\xff")
+        return await length_probe(head_length, headers)
 
     total_guess = 10**12
     rng = parse_range(request.headers.get("Range"), total_guess)
@@ -676,11 +683,10 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
         resp = web.StreamResponse(status=200, headers=headers)
     resp.content_length = n
     main = start_byte == 0
-    # local patch: players that fetch in small ranges get them from one encoding (stream_cache.py), and a
-    # range that carries on from what was delivered counts as delivered (the position is capped by it)
+    # The 4th gen fetches in small ranges; serve them from one encoding per playback
+    # (stream_cache.py). Progress is accounted in PlaybackManager.range_delivered().
     first_byte = rng[0] if rng else 0
-    onward = not main and first_byte <= pb.main_bytes + 65536
-    cached = br.stream_cache.get(pb)
+    cached = br.stream_cache.get(pb, first_byte)
     try:
         await resp.prepare(request)
         if br.stream_cache.serves(cached, first_byte):
@@ -693,8 +699,7 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
             await resp.write(chunk)
             br.pm.on_bytes(pb, len(chunk), main)
             sent += len(chunk)
-            if onward:
-                pb.main_bytes = max(pb.main_bytes, first_byte + sent)
+            br.pm.range_delivered(pb, first_byte, sent, total)
             if first:
                 first = False
                 log.info("%s: first audio sent %.2fs after the request%s", pb.title or slot.slot,

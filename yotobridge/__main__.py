@@ -53,6 +53,7 @@ async def main():
             sync_task.cancel()
             alert_task.cancel()
             await br.pm.shutdown()
+            br.stream_cache.close()
             await runner.cleanup()
 
 

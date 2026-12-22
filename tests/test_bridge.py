@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from yotobridge.playback import Playback, PlaybackManager
 from yotobridge.store import Slot
 
 BYTERATE = 8000  # 64 kbps
@@ -77,6 +78,75 @@ async def test_range_request_continues_same_session(env):
     assert len(body) == 30 * BYTERATE
     assert abs(tone_at(body) - 880) < 40          # 30 s in
     assert [c for c in env.abs.calls if c[0] == "play"] == plays  # no new ABS session
+
+
+async def test_4th_gen_length_probe_does_not_open_a_session(env):
+    """The 4th gen's Range: bytes=0-0 probe must not start ABS/ffmpeg; it only needs the length."""
+    br, client, _ = await env.make()
+    s = card(br)
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": "bytes=0-0"})
+    assert r.status == 206
+    assert r.headers["Content-Range"] == f"bytes 0-0/{60 * BYTERATE}"
+    assert r.headers["Content-Length"] == "1"
+    assert await r.read() == b"\xff"
+    assert not [c for c in env.abs.calls if c[0] == "play"]
+    assert s.slot not in br.pm.by_slot
+
+
+async def test_arbitrary_offset_range_counts_as_delivered(env):
+    """After a pause/card-out the 4th gen can ask for a range at an offset with no 0-0 first."""
+    br, client, _ = await env.make()
+    s = card(br)
+    r = await client.get(f"/s/{s.slot}.mp3")
+    await r.read()
+    pb = br.pm.by_slot[s.slot]
+    pb.main_bytes = 0
+    pb.main_started -= 30
+    start = 20 * BYTERATE
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": f"bytes={start}-{start + 4095}"})
+    assert r.status == 206
+    assert len(await r.read()) == 4096
+    assert pb.main_bytes >= start + 4096
+
+
+def test_range_delivered_counts_offsets_and_ignores_eof():
+    pm = PlaybackManager.__new__(PlaybackManager)
+    pb = Playback(slot="s", item_id="i", title="t", abs_key="k", abs_session="a", duration=60.0,
+                  tracks=[], base=0.0, resume_at=0.0)
+    pm.range_delivered(pb, 160000, 4096, 480000)
+    assert pb.main_bytes == 164096
+    pm.range_delivered(pb, 480000 - 128, 128, 480000)   # ID3v1 probe: not listening
+    assert pb.main_bytes == 164096
+
+
+async def test_near_eof_probe_does_not_count_as_delivered(env):
+    """The player's last-bytes (ID3v1) probe is not listening and must not move the position."""
+    br, client, _ = await env.make()
+    s = card(br)
+    r = await client.get(f"/s/{s.slot}.mp3")
+    await r.read()
+    pb = br.pm.by_slot[s.slot]
+    pb.main_bytes = 0
+    total = br.pm.length_bytes(pb)
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": f"bytes={total - 128}-{total - 1}"})
+    assert r.status == 206
+    assert len(await r.read()) == 128
+    assert pb.main_bytes == 0
+
+
+async def test_stream_cache_serves_small_ranges(env):
+    """The 4th gen's 40 KB + 2-4 KB pattern is served from one encoding, not one ffmpeg per range."""
+    br, client, _ = await env.make()
+    s = card(br)
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": "bytes=0-40959"})
+    assert r.status == 206
+    assert len(await r.read()) == 40960
+    cache = br.stream_cache.by_slot.get(s.slot)
+    assert cache is not None
+    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": "bytes=40960-45055"})
+    assert r.status == 206
+    assert len(await r.read()) == 4096
+    assert br.stream_cache.by_slot.get(s.slot) is cache     # still the same one encoding
 
 
 async def test_mqtt_position_synced_to_abs(env):

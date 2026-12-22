@@ -279,6 +279,22 @@ class PlaybackManager:
         if main:
             pb.main_bytes += n
 
+    def range_delivered(self, pb: Playback, first_byte: int, sent: int, total: int) -> None:
+        """Record bytes the player actually received for a range.
+
+        The 4th gen asks for small ranges at an arbitrary offset after a pause or
+        card-out, without the 0-0 probe first, so `main` is false and the old
+        counter stayed at 0 (ABS then saved the starting position). Count every
+        real audio range here. The player's last-bytes probe (an ID3v1 check) is
+        not listening; it is excluded, as is anything that runs into the last KB.
+        """
+        if sent <= 0 or total <= 0:
+            return
+        end = first_byte + sent
+        if end > total - 1024:
+            return
+        pb.main_bytes = max(pb.main_bytes, end)
+
     def close_stream(self, pb: Playback):
         pb.open_streams = max(0, pb.open_streams - 1)
         if pb.open_streams == 0:
