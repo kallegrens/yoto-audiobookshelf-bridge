@@ -700,21 +700,32 @@ async def _respond(request, br: Bridge, slot, opener, head_length) -> web.Stream
     total = br.pm.length_bytes(pb)
     if rng:
         rng = parse_range(request.headers.get("Range"), total)
-        if rng[0] >= total:
-            br.pm.close_stream(pb)
-            return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+    if rng and rng[0] >= total:
+        # Yoto 4th Gen after a right-button stop on the last track: pressing play asks for
+        # a range at the end of the track instead of starting over. A 416 shows its error
+        # icon and a 206 last byte loops one byte at a time. Ignore the range and send the
+        # whole track as a normal 200 from where the bridge resumes, so play restarts.
+        log.info("%s: range starts at EOF; restarting playback from %.0fs", pb.title or slot.slot, pb.base)
+        pb.main_started = time.time()
+        pb.main_bytes = 0
+        pb.event_offset = None
+        pb.paused_at, pb.paused_total, pb.pause_pos = None, 0.0, None
+        start_sec, end_sec = pb.base, pb.duration
+        n, first_byte, main = total, 0, True
+        resp = web.StreamResponse(status=200, headers=headers)
+    elif rng:
         n = rng[1] - rng[0] + 1
         end_sec = pb.base + (rng[1] + 1) / br.pm.rate(pb)
         resp = web.StreamResponse(status=206, headers={**headers, "Content-Range": f"bytes {rng[0]}-{rng[1]}/{total}"})
+        first_byte, main = rng[0], start_byte == 0
     else:
         n = total
         end_sec = pb.duration
         resp = web.StreamResponse(status=200, headers=headers)
+        first_byte, main = 0, start_byte == 0
     resp.content_length = n
-    main = start_byte == 0
     # The 4th gen fetches in small ranges; serve them from one encoding per playback
     # (stream_cache.py). Progress is accounted in PlaybackManager.range_delivered().
-    first_byte = rng[0] if rng else 0
     cached = br.stream_cache.get(pb, first_byte)
     try:
         await resp.prepare(request)
