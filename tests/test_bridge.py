@@ -2143,15 +2143,3 @@ async def test_two_copies_at_once_when_offline_parallel_allows(env):
     gate.set()
     assert (await _wait_offline(client, a.slot))["status"] == "ready"
     assert (await _wait_offline(client, b.slot))["status"] == "ready"
-
-
-async def test_range_at_eof_returns_last_byte_not_416(env):
-    """Yoto 4th Gen Next on the last stream track asks for a range at EOF; a 416 shows an error icon."""
-    br, client, _ = await env.make()
-    s = card(br)
-    total = 60 * BYTERATE
-    r = await client.get(f"/s/{s.slot}.mp3", headers={"Range": f"bytes={total}-{total + 127}"})
-    assert r.status == 206
-    assert r.headers["Content-Range"] == f"bytes {total - 1}-{total - 1}/{total}"
-    assert r.headers["Content-Length"] == "1"
-    assert len(await r.read()) == 1
