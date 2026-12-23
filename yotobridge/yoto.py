@@ -21,7 +21,7 @@ import aiohttp
 
 log = logging.getLogger(__name__)
 # user:icons:manage: chapter icons on offline copies. The Yoto app must have it ticked (dashboard.yoto.dev).
-SCOPES = "offline_access user:content:manage user:icons:manage family:devices:view family:devices:control family:library:manage"
+SCOPES = "offline_access user:content:manage user:content:view user:icons:manage family:library:view family:devices:view family:devices:control"
 
 
 class YotoNotLoggedIn(Exception):
