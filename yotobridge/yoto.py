@@ -191,7 +191,7 @@ class YotoAPI:
             chapter["display"] = display
         body: dict = {
             "title": title,
-            "content": {"chapters": [chapter]},
+            "content": {"chapters": [chapter], "version": secrets.token_urlsafe(8)},
             "metadata": {"description": description or "Streams from Audiobookshelf via the Yoto bridge"},
         }
         if cover_url:
@@ -233,7 +233,7 @@ class YotoAPI:
                 if display:
                     track["display"] = chapter["display"] = display
                 chapters.append(chapter)
-            b: dict = {"title": title, "content": {"chapters": chapters},
+            b: dict = {"title": title, "content": {"chapters": chapters, "version": secrets.token_urlsafe(8)},
                        "metadata": {"description": description or "Streams from Audiobookshelf via the Yoto bridge"}}
             if cover_url:
                 b["metadata"]["cover"] = {"imageL": cover_url}
@@ -308,7 +308,7 @@ class YotoAPI:
                 chapter["display"] = {"icon16x16": t["icon"]}
             chapters.append(chapter)
         size = sum(t.get("fileSize") or 0 for t in tracks)
-        body: dict = {"title": title, "cardId": card_id, "content": {"chapters": chapters},
+        body: dict = {"title": title, "cardId": card_id, "content": {"chapters": chapters, "version": secrets.token_urlsafe(8)},
                       "metadata": {"description": description,
                                    "media": {"duration": sum(t.get("duration") or 0 for t in tracks),
                                              "fileSize": size, "readableFileSize": round(size / 1e6, 1)}}}
@@ -342,7 +342,7 @@ class YotoAPI:
             if display:
                 chapter["display"] = display
             chapters.append(chapter)
-        body: dict = {"title": title, "cardId": card_id, "content": {"chapters": chapters},
+        body: dict = {"title": title, "cardId": card_id, "content": {"chapters": chapters, "version": secrets.token_urlsafe(8)},
                       "metadata": {"description": description}}
         if cover_url:
             body["metadata"]["cover"] = {"imageL": cover_url}

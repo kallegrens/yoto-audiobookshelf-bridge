@@ -1650,6 +1650,17 @@ async def test_chapter_tracks_number_chapters_from_one(env):
     assert white_pixels(decode_png(await r.read())[2]) == white_pixels(decode_png(icons.render(None, 2))[2])
 
 
+async def test_playlist_writes_bump_content_version(env):
+    """Yoto players cache card JSON; a new content version makes them refetch it."""
+    br, client, _ = await env.make(chapter_tracks=True)
+    await _chapter_card(env, client, progress=25.0)
+    first = env.yoto.posts[-1]["content"].get("version")
+    assert first
+    await br.save_playlist(br.store.get(await _chapter_card(env, client, progress=25.0)), cover=False)
+    second = env.yoto.posts[-1]["content"].get("version")
+    assert second and second != first
+
+
 async def test_playlists_do_not_use_interactive_track_events(env):
     """The 4th Gen does not support interactive-card events; don't send them."""
     br, client, _ = await env.make(chapter_tracks=True)
