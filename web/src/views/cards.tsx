@@ -287,6 +287,11 @@ export function CardsView(props: {
               <div className="flex items-center gap-1.5">
                 {c.series_id && (c.group_kind === "collection" ? <LibraryIcon className="size-4 shrink-0" /> : <Layers className="size-4 shrink-0" />)}
                 <p className="truncate font-medium">{c.series_id ? c.series_name : c.title || "No book assigned"}</p>
+                {c.offline && c.offline.status !== "failed" ? (
+                  <Badge variant="secondary" className="shrink-0">Offline</Badge>
+                ) : (
+                  <Badge variant="outline" className="shrink-0">Streaming</Badge>
+                )}
               </div>
               {c.series_id && (
                 <p className="truncate text-sm text-muted-foreground">
